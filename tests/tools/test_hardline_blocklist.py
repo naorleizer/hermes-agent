@@ -45,6 +45,19 @@ _HARDLINE_BLOCK = [
     "ls && rm -rf //",
     "rm -rf /home",
     "rm -rf /home/*",
+    # Named user home directories — equivalent to `rm -rf ~` / `rm -rf $HOME`
+    # but previously slipped through the hardline floor because the regex
+    # caught /home and /home/* but not /home/<username>.  The fix adds
+    # /home/[^/]+ to _HARDLINE_SYSTEM_DIRS so any direct child of /home (a
+    # user home directory) is hardline-blocked the same way ~ and $HOME are.
+    "rm -rf /home/gamevm",
+    "rm -rf /home/alice",
+    "rm -rf /home/user123",
+    "rm -rf /home/gamevm/*",
+    "rm -fr /home/gamevm",
+    "sudo rm -rf /home/gamevm",
+    'rm -rf "/home/gamevm"',
+    "rm -rf '/home/gamevm'",
     "rm -rf /etc",
     "rm -rf /usr",
     "rm -rf /var",
@@ -145,7 +158,8 @@ _HARDLINE_ALLOW = [
     "rm -rf /tmp/*",
     "rm -rf ./build",
     "rm -rf node_modules",
-    "rm -rf /home/user/scratch",  # subpath of /home, not /home itself
+    "rm -rf /home/user/scratch",  # subpath of /home/user, not /home/user itself — must NOT be hardline-blocked
+    "rm -rf /home/user/projects/foo",  # deeper subpath — also must not be blocked
     "rm -rf ~/Downloads/old",
     "rm -rf $HOME/tmp",
     "rm foo.txt",

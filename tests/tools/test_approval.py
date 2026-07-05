@@ -2370,3 +2370,57 @@ class TestApprovalPromptRedaction:
         # The script's credential must not appear in the user-facing message.
         assert "sk-proj-abc123xyz4567890abcdef" not in result["message"]
         assert "sk-proj-abc123xyz4567890abcdef" not in result["command"]
+
+
+class TestSmartApprovalNoSessionBleed:
+    """Smart approval must not cache session-level approval for the pattern.
+
+    Previously, when the LLM auto-approved a command like ``rm -rf /tmp/test``,
+    it cached the "delete in root path" pattern key at session level.  A later
+    ``rm -rf /home/<user>`` or ``rm -rf /var/lib/...`` matching the same broad
+    pattern was then silently approved without ever being shown to the LLM.
+
+    The fix removes the ``approve_session`` call from the smart-approval
+    branch: the LLM evaluates each command individually, and session-level
+    caching is reserved for explicit human approval (the "session"/"always"
+    choices in the manual prompt).
+    """
+
+    def test_smart_approve_does_not_cache_session(self):
+        """After smart-approving one command, a different command matching the
+        same dangerous pattern must still require approval."""
+        import threading
+        from tools import approval as mod
+        session = "test_smart_bleed"
+        _clear_session(session)
+
+        # Simulate smart approval of `rm -rf /tmp/test` — the LLM says "approve"
+        with mock_patch.object(mod, "_smart_approve", return_value="approve"):
+            with mock_patch.object(mod, "_get_approval_mode", return_value="smart"):
+                with mock_patch.object(mod, "_is_gateway_approval_context",
+                                      return_value=True):
+                    with mock_patch.dict("os.environ",
+                                         {"HERMES_GATEWAY_SESSION": "1",
+                                          "HERMES_SESSION_KEY": session},
+                                         clear=False):
+                        # Register a gateway notify callback so the approval
+                        # flow doesn't hang waiting for user input.
+                        event = threading.Event()
+                        def _noop_cb(*a, **kw):
+                            event.set()
+                        mod.register_gateway_notify(session, _noop_cb)
+                        try:
+                            result = mod.check_all_command_guards(
+                                "rm -rf /tmp/test", "local")
+                        finally:
+                            mod.unregister_gateway_notify(session)
+                        assert result.get("smart_approved") is True
+
+        # The session must NOT have the pattern cached — a second dangerous
+        # command should still need approval.
+        _, pattern_key, _ = mod.detect_dangerous_command("rm -rf /tmp/test")
+        assert not mod.is_approved(session, pattern_key), (
+            "smart approval cached the pattern key — a later command matching "
+            "the same pattern would be silently auto-approved without LLM review"
+        )
+        _clear_session(session)

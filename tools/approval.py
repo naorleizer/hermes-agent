@@ -342,8 +342,19 @@ def _hardline_rm_path(path_alt: str, tail: str = r'(?:\s|$|[)`;|&])') -> str:
 
 
 # Protected system roots whose recursive deletion has no recovery path.
+#
+# /home/<user> is included alongside /home because deleting a user's home
+# directory is equivalent to `rm -rf ~` / `rm -rf $HOME` — it has no recovery
+# path and is already independently caught by the home-directory hardline rule.
+# Without this, `rm -rf /home/gamevm` slips through the hardline floor (the
+# regex catches `/home` and `/home/*` but not a named user directory), falling
+# to dangerous-pattern detection where smart-approval or session-level approval
+# can auto-approve it.  The `[^/]+` segment ensures we catch any direct child
+# of /home (a user home directory) while letting deeper subpaths like
+# /home/user/scratch fall through to the softer dangerous-pattern rules.
 _HARDLINE_SYSTEM_DIRS = (
-    r'/home|/home/\*|/root|/root/\*|/etc|/etc/\*|/usr|/usr/\*|'
+    r'/home|/home/\*|/home/[^/]+|/home/[^/]+/\*|'
+    r'/root|/root/\*|/etc|/etc/\*|/usr|/usr/\*|'
     r'/var|/var/\*|/bin|/bin/\*|/sbin|/sbin/\*|/boot|/boot/\*|/lib|/lib/\*'
 )
 
@@ -2423,9 +2434,16 @@ def check_all_command_guards(command: str, env_type: str,
         combined_desc_for_llm = "; ".join(desc for _, desc, _ in warnings)
         verdict = _smart_approve(command, combined_desc_for_llm)
         if verdict == "approve":
-            # Auto-approve and grant session-level approval for these patterns
-            for key, _, _ in warnings:
-                approve_session(session_key, key)
+            # Auto-approve this command only.  Do NOT grant session-level
+            # approval for the pattern: the LLM evaluated THIS specific
+            # command, not the entire pattern class.  Previously, approving
+            # `rm -rf /tmp/test` cached the \"delete in root path\" pattern
+            # key, silently pre-approving a later `rm -rf /home/<user>` or
+            # `rm -rf /var/lib/...` that matches the same broad pattern but
+            # was never shown to the LLM.  Session-level caching is reserved
+            # for explicit human approval (the \"session\" / \"always\"
+            # choices below), where the user is consciously approving the
+            # pattern class.
             logger.debug("Smart approval: auto-approved '%s' (%s)",
                          command[:60], combined_desc_for_llm)
             return {"approved": True, "message": None,
