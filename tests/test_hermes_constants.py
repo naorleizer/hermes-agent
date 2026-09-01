@@ -371,6 +371,85 @@ class TestIsContainer:
         monkeypatch.setattr(os.path, "exists", lambda p: False)
         assert is_container() is True
 
+    # ── mountinfo last-resort checks ──────────────────────────────────────
+
+    @staticmethod
+    def _fake_proc_open(files: dict, real_open=open):
+        """Return an ``open`` replacement serving *files* by exact path."""
+        import io
+
+        def fake(path, *args, **kwargs):
+            if str(path) in files:
+                return io.StringIO(files[str(path)])
+            return real_open(path, *args, **kwargs)
+
+        return fake
+
+    def _mountinfo_test_env(self, monkeypatch, mountinfo: str):
+        """Serve a fixed /proc/1/cgroup + /proc/self/mountinfo, hide marker files."""
+        import builtins
+
+        self._reset_cache(monkeypatch)
+        monkeypatch.setattr(os.path, "exists", lambda p: False)
+        monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+        files = {
+            "/proc/1/cgroup": "0::/init.scope\n",
+            "/proc/self/mountinfo": mountinfo,
+        }
+        monkeypatch.setattr(builtins, "open", self._fake_proc_open(files))
+
+    # A Docker *host* using the containerd image store (default on recent
+    # Ubuntu): overlay mounts of container storage carry "containerd" inside
+    # their lowerdir=/upperdir= superblock options — AFTER the "-" separator.
+    HOST_MOUNTINFO = (
+        "42 1 253:2 / / rw,relatime shared:1 - ext4 /dev/vda2 rw\n"
+        "828 42 0:41 / /var/lib/docker/volumes/app_data/_data rw,relatime"
+        " - overlay overlay rw,lowerdir=/var/lib/containerd/io.containerd"
+        ".snapshotter.v1.overlayfs/snapshots/1333/fs:/var/lib/containerd"
+        "/io.containerd.snapshotter.v1.overlayfs/snapshots/1029/fs,upperdir"
+        "=/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"
+        "/snapshots/1334/fs,workdir=/var/lib/containerd/io.containerd"
+        ".snapshotter.v1.overlayfs/snapshots/1334/work,nouserxattr\n"
+    )
+
+    def test_host_with_containerd_overlay_options_is_not_container(self, monkeypatch):
+        """Docker host with containerd snapshotter store must not self-report
+        as a container — "containerd" appears only in superblock options."""
+        self._mountinfo_test_env(monkeypatch, self.HOST_MOUNTINFO)
+        assert is_container() is False
+
+    def test_container_overlay_root_is_detected(self, monkeypatch):
+        """A real container mounts "/" as overlay (e.g. containerd snapshotter
+        with cgroup v2 and no other marker)."""
+        container_mountinfo = (
+            "10746 9446 0:252 / / rw,relatime - overlay overlay rw,lowerdir="
+            "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs"
+            "/snapshots/1333/fs,upperdir=/var/lib/containerd/io.containerd"
+            ".snapshotter.v1.overlayfs/snapshots/1334/fs,workdir=/var/lib"
+            "/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots"
+            "/1334/work,nouserxattr\n"
+        )
+        self._mountinfo_test_env(monkeypatch, container_mountinfo)
+        assert is_container() is True
+
+    def test_kubepods_mount_point_is_detected(self, monkeypatch):
+        """kubepods appearing in a mount POINT (pre-separator) still counts."""
+        mountinfo = (
+            "42 1 253:2 / / rw,relatime - ext4 /dev/vda2 rw\n"
+            "1234 42 0:99 / /kubepods/burstable/pod1234 rw,relatime"
+            " - tmpfs tmpfs rw\n"
+        )
+        self._mountinfo_test_env(monkeypatch, mountinfo)
+        assert is_container() is True
+
+    def test_lxc_mount_point_is_detected(self, monkeypatch):
+        mountinfo = (
+            "42 1 253:2 / / rw,relatime - ext4 /dev/vda2 rw\n"
+            "1234 42 0:99 /lxc/instance1 / rw,relatime - ext4 /dev/xvda1 rw\n"
+        )
+        self._mountinfo_test_env(monkeypatch, mountinfo)
+        assert is_container() is True
+
 
 class TestParseReasoningEffort:
     """Tests for parse_reasoning_effort() — string → reasoning config dict."""

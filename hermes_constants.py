@@ -1640,12 +1640,34 @@ def is_container() -> bool:
     # cgroup v2: /proc/1/cgroup is just "0::/" with no marker. The container
     # runtime still shows up in the mount table (overlay rootfs, runtime mount
     # paths), so scan mountinfo as a last resort.
+    #
+    # CRITICAL: never match against the whole line. On a Docker *host* using
+    # the containerd image store (default on recent Ubuntu), overlay mounts of
+    # container storage carry "containerd" inside their lowerdir=/upperdir=
+    # superblock options — after the "-" separator. Matching whole lines made
+    # every such host report is_container() == True, which flips
+    # terminal.home_mode=auto to profile-HOME redirection and poisons every
+    # other is_container() consumer. Only mount *points* (fields before the
+    # separator) and the root filesystem type are container signals.
+    _RUNTIME_MOUNT_MARKERS = ("kubepods", "/lxc/")
     try:
         with open("/proc/self/mountinfo", "r", encoding="utf-8") as f:
-            mountinfo = f.read()
-            if any(marker in mountinfo for marker in ("kubepods", "containerd", "crio")):
-                _container_detected = True
-                return True
+            for line in f:
+                fields = line.rstrip("\n").split(" - ", 1)
+                pre = fields[0]
+                post = fields[1] if len(fields) > 1 else ""
+                if any(marker in pre for marker in _RUNTIME_MOUNT_MARKERS):
+                    _container_detected = True
+                    return True
+                # Containers virtually always mount "/" as overlay/overlayfs;
+                # hosts mount a real filesystem (ext4, xfs, btrfs, zfs...).
+                # fstype is the first token after the "-" separator.
+                post_fields = post.split()
+                if post_fields and post_fields[0] in ("overlay", "overlayfs"):
+                    pre_fields = pre.split()
+                    if len(pre_fields) >= 5 and pre_fields[4] == "/":
+                        _container_detected = True
+                        return True
     except OSError:
         pass
     _container_detected = False
